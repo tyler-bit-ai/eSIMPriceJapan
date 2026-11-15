@@ -3,8 +3,8 @@
   "country": "mo",
   "query": "",
   "limit": 100,
-  "source": "data/crawls/scheduled_2026-11-01/qoo10_jp_mo/results.jsonl",
-  "crawled_at": "2026-11-01T22:45:43.484800Z",
-  "published_at": "2026-11-01T22:45:43.598366Z",
+  "source": "data/crawls/scheduled_2026-11-15/qoo10_jp_mo/results.jsonl",
+  "crawled_at": "2026-11-15T23:32:42.788709Z",
+  "published_at": "2026-11-15T23:32:42.922262Z",
   "item_count": 89
 }
