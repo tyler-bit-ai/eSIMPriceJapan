@@ -3,8 +3,8 @@
   "country": "th",
   "query": "",
   "limit": 100,
-  "source": "data/crawls/scheduled_2026-11-30/qoo10_jp_th/results.jsonl",
-  "crawled_at": "2026-11-30T00:45:14.373647Z",
-  "published_at": "2026-11-30T00:45:14.538311Z",
-  "item_count": 95
+  "source": "data/crawls/scheduled_2026-12-14/qoo10_jp_th/results.jsonl",
+  "crawled_at": "2026-12-14T08:25:56.827252Z",
+  "published_at": "2026-12-14T08:25:56.915513Z",
+  "item_count": 94
 }
