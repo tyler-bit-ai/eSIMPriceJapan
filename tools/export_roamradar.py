@@ -23,6 +23,7 @@ from pathlib import Path
 
 from app.pipeline.validation import non_travel_reason
 from app.plan_spec import SPEC_VERSION, classify, spec_key
+from app.sellers import canonical_seller
 from tools.publish import build_history, date_key, read_index
 
 # ── constants (the only part that differs from eSIMPriceUSA) ──
@@ -102,33 +103,57 @@ def _short_url(raw: dict) -> str | None:
     return f"{m.group(1)}/dp/{asin}" if m and asin else url
 
 
-def to_row(raw: dict, run: dict) -> dict | None:
+_SPEC_OWN = ("evidence", "carriers", "network_type", "destination")
+
+
+def to_row(raw: dict, run: dict, excluded: Counter | None = None) -> dict | None:
     country = str(raw.get("country") or run.get("country") or "kr").lower()
     title = raw.get("title") or ""
     try:
         price = float(raw.get(PRICE_FIELD))
     except (TypeError, ValueError):
         return None
-    if price <= 0 or _non_travel(title, country):
+    if price <= 0:
+        return None
+    if _non_travel(title, country):
+        if excluded is not None:
+            excluded["non_travel:" + country] += 1
         return None
     ev = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
     option_text = " ".join((ev.get("representative_option") or [])[:1])
     spec = classify(f"{title} {option_text}", data_amount=raw.get("data_amount"), target_country=country,
                     home_country=HOME_COUNTRY)
+    if spec.destination.startswith("off"):
+        # a listing for another destination ("Japan eSIM" in a Vietnam search) or not a data plan
+        if excluded is not None:
+            excluded[spec.destination.split(":")[0] + ":" + country] += 1
+        return None
+    # the crawler read the product page; the title rules only fill what it left unknown
+    network = raw.get("network_type") if raw.get("network_type") not in (None, "", "unknown") else spec.network_type
     row = {k: raw.get(k) for k in KEEP_FIELDS}
     row.update(
         site=raw.get("site") or run.get("site") or DEFAULT_SITE,
-        seller=_clean_name(raw.get("seller")),
+        seller=canonical_seller(_clean_name(raw.get("seller"))),
         brand=_clean_name(raw.get("brand")),
         product_url=_short_url(raw),
         country=country,
         crawled_at=run.get("crawled_at"),
         days=_days(raw),
-        carrier_local=_carriers(raw, country),
+        carrier_local=sorted(set(_carriers(raw, country)) | set(spec.carriers)),
+        network_type=network,
+        network_source=("page" if network == raw.get("network_type") else "title") if network != "unknown" else None,
+        destination=spec.destination if spec.destination != "ok" else None,
         price_basis=_price_basis(raw),
-        **{k: v for k, v in spec.as_dict().items() if k != "evidence"},
+        **{k: v for k, v in spec.as_dict().items() if k not in _SPEC_OWN},
         spec_evidence=spec.evidence,
     )
+    if raw.get("option_label"):
+        # what the chosen option says beats the title, which describes the whole option range
+        own = classify(str(raw["option_label"]))
+        if own.data_kind not in ("unknown", "unlimited"):
+            spec.data_kind, spec.data_total_mb, spec.data_daily_mb = own.data_kind, own.data_total_mb, own.data_daily_mb
+            row.update(data_kind=spec.data_kind, data_total_mb=spec.data_total_mb, data_daily_mb=spec.data_daily_mb)
+        row.update(option_label=raw["option_label"], price_basis="option", option_extra=raw.get("option_extra") or None)
     row["spec_key"] = spec_key(country, row["days"], spec)
     return {k: v for k, v in row.items() if v not in (None, "", [], {})}  # absent = unknown
 
@@ -155,10 +180,39 @@ def collect_groups(index: dict) -> list[dict]:
     return groups
 
 
-def load_rows(group: dict) -> list[dict]:
+MAX_OPTION_ROWS = 12
+
+
+def expand_options(raw: dict) -> list[dict]:
+    """One record per selectable day/data option (cheapest per combination). Extras carry `option_extra`."""
+    options = [o for o in raw.get("options") or [] if o.get("price_jpy") and o.get("usage_days")]
+    if len(options) < 2:
+        return [raw]
+    best: dict[tuple, dict] = {}
+    for o in sorted(options, key=lambda o: (not o.get("representative"), o["price_jpy"])):
+        best.setdefault((o["usage_days"], o.get("data_amount")), o)
+    picked = sorted(best.values(), key=lambda o: (not o.get("representative"), o["usage_days"], o["price_jpy"]))
+    out = []
+    for i, o in enumerate(picked[:MAX_OPTION_ROWS]):
+        out.append({
+            **raw,
+            PRICE_FIELD: o["price_jpy"],
+            "usage_validity": f"{o['usage_days']}일",
+            "data_amount": o.get("data_amount") or raw.get("data_amount"),
+            "option_label": o["label"],
+            "option_extra": i > 0,
+            "evidence": {**(raw.get("evidence") or {}), "representative_option": [o["label"]], "option_resolution": None},
+        })
+    return out
+
+
+def load_rows(group: dict, excluded: Counter | None = None) -> list[dict]:
     rows = []
     for run in group["runs"].values():
-        rows += [r for raw in _read_jsonl(DATA_DIR / run["jsonl"]) if (r := to_row(raw, run))]
+        for raw in _read_jsonl(DATA_DIR / run["jsonl"]):
+            for i, record in enumerate(expand_options(raw)):
+                if (r := to_row(record, run, excluded if i == 0 else None)):
+                    rows.append(r)
     return rows
 
 
@@ -180,9 +234,16 @@ def summarize(rows: list[dict]) -> dict:
     carrier: dict[str, Counter] = defaultdict(Counter)
     carrier_w: dict[str, Counter] = defaultdict(Counter)
     sellers: dict[str, set] = defaultdict(set)
+    cheapest: dict[tuple, float] = {}  # one price per product and spec_key, so long option lists do not dominate
     for r in rows:
         if r.get("spec_key") and r.get("plan_scope") == "single" and r.get("price_basis") != "unresolved":
-            spec[r["spec_key"]].append(float(r[PRICE_FIELD]))
+            k = (r.get("product_url"), r["spec_key"])
+            cheapest[k] = min(float(r[PRICE_FIELD]), cheapest.get(k, float("inf")))
+    for (_, key), price in cheapest.items():
+        spec[key].append(price)
+    for r in rows:
+        if r.get("option_extra"):
+            continue  # shares and sellers count products, not options
         c = r["country"]
         keys = r.get("carrier_local") or ["none"]
         weight = _num(r.get("monthly_sold_count")) or _num(r.get("review_count"))
@@ -200,6 +261,27 @@ def summarize(rows: list[dict]) -> dict:
         "carrier_weighted": {c: rnd(v) for c, v in sorted(carrier_w.items())},
         "sellers": {c: sorted(v) for c, v in sorted(sellers.items())},
     }
+
+
+def top_products(rows: list[dict], n: int = 10) -> dict[str, dict[str, str]]:
+    """{site|country: {product_url: title}} of the n best-placed products (search position, else category rank)."""
+    ranked: dict[str, list[tuple[float, str, str]]] = defaultdict(list)
+    for r in rows:
+        pos = _num(r.get("search_position")) or _num(r.get("bestseller_rank"))
+        if pos and r.get("product_url") and not r.get("option_extra"):
+            ranked[f"{r.get('site')}|{r['country']}"].append((pos, r["product_url"], str(r.get("title") or "")[:90]))
+    return {k: {url: title for _, url, title in sorted(v)[:n]} for k, v in ranked.items()}
+
+
+def top_changes(now: dict, before: dict) -> dict[str, dict]:
+    """Per series present in both collections: titles that entered / left the top list."""
+    out = {}
+    for k in sorted(set(now) & set(before)):
+        entered = [[t, u] for u, t in now[k].items() if u not in before[k]]
+        left = [[t, u] for u, t in before[k].items() if u not in now[k]]
+        if entered or left:
+            out[k] = {"entered": entered, "left": left}
+    return out
 
 
 def series_status(groups: list[dict]) -> list[dict]:
@@ -240,18 +322,23 @@ def export(out: Path, keep: int = KEEP_SNAPSHOTS) -> dict:
         raise SystemExit("no published data in dashboard/data/index.json")
     if out.exists():
         shutil.rmtree(out)
-    datasets, summaries, prev_sellers = [], {}, {}
+    datasets, summaries, prev_sellers, prev_top = [], {}, {}, {}
     dated = [g for g in groups if g["id"] != "latest"]
     # history: every crawl date (oldest first, so "new sellers" compares with the previous date)
     for g in sorted(dated, key=lambda g: g["date"]):
-        s = summarize(load_rows(g))
+        day_rows = load_rows(g)
+        s = summarize(day_rows)
+        top = top_products(day_rows)
+        s["top10"] = top_changes(top, prev_top)
+        prev_top = {**prev_top, **top}
         s["new_sellers"] = {c: sorted(set(v) - set(prev_sellers.get(c, []))) for c, v in s["sellers"].items() if c in prev_sellers}
         prev_sellers = {**prev_sellers, **s["sellers"]}
         del s["sellers"]
         summaries[g["date"]] = s
     latest_runs = {k: r.get("jsonl") for k, r in groups[0]["runs"].items()} if groups[0]["id"] == "latest" else None
+    excluded: Counter = Counter()
     for g in groups[: keep + 1]:
-        rows = load_rows(g)
+        rows = load_rows(g, excluded if g["id"] == "latest" else None)
         # the newest crawl date usually equals "latest": point it at latest.json instead of a copy
         same_as_latest = (
             g["id"] != "latest" and latest_runs is not None and set(g["runs"]) == set(latest_runs)
@@ -259,6 +346,8 @@ def export(out: Path, keep: int = KEEP_SNAPSHOTS) -> dict:
         )
         file = "latest.json" if g["id"] == "latest" or same_as_latest else f"snapshots/{g['id']}.json"
         if not same_as_latest:
+            if g["id"] != "latest":  # snapshots are only compared product by product (and keep the repo small)
+                rows = [r for r in rows if not r.get("option_extra")]
             _write(out / file, {"id": g["id"], "date": g["date"], "rows": rows})
         datasets.append({
             "id": g["id"], "date": g["date"], "file": file, "count": len(rows),
@@ -272,6 +361,7 @@ def export(out: Path, keep: int = KEEP_SNAPSHOTS) -> dict:
         "currency": CURRENCY, "price_field": PRICE_FIELD,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "run_id": datasets[0]["date"], "datasets": datasets, "series": series_status(groups),
+        "excluded": dict(sorted(excluded.items())),  # latest rows dropped by plan_spec.classify_destination
         "files": sorted({"latest.json", "history.json", *[d["file"] for d in datasets]}),
     }
     _write(out / "manifest.json", manifest)

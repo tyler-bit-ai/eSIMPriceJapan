@@ -32,6 +32,7 @@ PRODUCT_CSV_FIELDNAMES = [
     "site_product_id",
     "seller",
     "brand",
+    "options",
     "evidence",
 ]
 
@@ -52,6 +53,7 @@ def write_csv(path: Path, items: list[ProductDetail]) -> None:
             row = model_to_row(item)
             row["carrier_support_local"] = json.dumps(row["carrier_support_local"], ensure_ascii=False)
             row["carrier_support_kr"] = json.dumps(row["carrier_support_kr"], ensure_ascii=False)
+            row["options"] = json.dumps(row["options"], ensure_ascii=False)
             row["evidence"] = json.dumps(row["evidence"], ensure_ascii=False)
             writer.writerow(row)
 

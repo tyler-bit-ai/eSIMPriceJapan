@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -197,6 +198,10 @@ class Qoo10JPAdapter(MarketplaceAdapter):
                 title_signals=title_signals,
                 options=option_candidates,
             )
+            if representative_option is None:
+                representative_option = self._closest_priced_option(title_signals, option_candidates)
+                if representative_option is not None:
+                    option_reason = f"closest_to_title_days ({option_reason})"
             if option_candidates:
                 evidence["option_candidates"] = [opt.raw_text[:180] for opt in option_candidates[:3]]
             if representative_option:
@@ -322,6 +327,7 @@ class Qoo10JPAdapter(MarketplaceAdapter):
                 site_product_id=stub.site_product_id or self.extract_site_product_id(str(stub.product_url)),
                 seller=seller,
                 brand=None,
+                options=self._option_rows(option_candidates, base_price, representative_option),
                 evidence=evidence,
             )
             return detail
@@ -535,9 +541,65 @@ class Qoo10JPAdapter(MarketplaceAdapter):
                     contexts.append(snippet)
         return contexts
 
+    MAX_OPTIONS = 40
+
+    def _option_rows(
+        self,
+        options: list[OptionCandidate],
+        base_price: ExtractedValue,
+        representative: OptionCandidate | None,
+    ) -> list[dict]:
+        """Every option that resolves to a price and a day count (surcharges are relative to the base price)."""
+        rows: list[dict] = []
+        for option in options:
+            price = option.absolute_price_jpy
+            if price is None and isinstance(base_price.value, int):
+                price = base_price.value + option.surcharge_jpy
+            if not price or price <= 0 or option.usage_days is None:
+                continue
+            rows.append({
+                "label": option.raw_text[:140],
+                "usage_days": math.ceil(option.usage_days),
+                "data_amount": option.data_amount,
+                "price_jpy": price,
+                "representative": option is representative,
+            })
+        return rows[: self.MAX_OPTIONS]
+
+    def _script_options(self, soup: BeautifulSoup) -> list[tuple[str, str]]:
+        """Options Qoo10 ships as JSON in <script id="area-option-data">; `sel_price` is a surcharge in JPY.
+
+        Only single-level option sets: with several levels the price is a sum we cannot attribute to one row.
+        """
+        node = soup.find("script", id="area-option-data")
+        if not node:
+            return []
+        try:
+            groups = json.loads(node.string or node.get_text() or "")["inventory_data"]
+        except (ValueError, KeyError, TypeError):
+            return []
+        if len(groups) != 1:
+            return []
+        out: list[tuple[str, str]] = []
+        for item in groups[0].get("detail") or []:
+            label = normalize_text(str(item.get("sel_text") or item.get("sel_value") or ""))
+            qty = item.get("sel_qty")
+            if not label or qty == 0:  # sold out
+                continue
+            surcharge = int(item.get("sel_price") or 0)
+            out.append((f"{label} ({surcharge:+d}円)", str(item.get("sel_no") or "")))
+        return out
+
     def _extract_option_candidates(self, soup: BeautifulSoup) -> list[OptionCandidate]:
         candidates: list[OptionCandidate] = []
         seen: set[tuple[str, str]] = set()
+        for label, value in self._script_options(soup):
+            parsed = self._parse_option_candidate(label, value)
+            if parsed and (parsed.option_value, parsed.raw_text) not in seen:
+                seen.add((parsed.option_value, parsed.raw_text))
+                candidates.append(parsed)
+        if candidates:
+            return candidates
         for select in soup.select("select"):
             select_id = (select.get("id") or "").strip()
             if select_id == "selectbox_____furusato_type":
@@ -671,6 +733,24 @@ class Qoo10JPAdapter(MarketplaceAdapter):
             ),
         )
         return base_option, "fallback_base_option"
+
+    def _closest_priced_option(
+        self,
+        title_signals: TitleSignals,
+        options: list[OptionCandidate],
+    ) -> OptionCandidate | None:
+        """Price and days both come from one real option, so the row stays consistent."""
+        dated = [option for option in options if option.usage_days is not None]
+        if not dated:
+            return None
+        wanted = title_signals.usage_days
+        return min(
+            dated,
+            key=lambda o: (
+                abs(o.usage_days - wanted) if wanted is not None else o.usage_days,
+                o.surcharge_jpy if o.absolute_price_jpy is None else o.absolute_price_jpy,
+            ),
+        )
 
     def _score_option_against_title(self, title_signals: TitleSignals, option: OptionCandidate) -> int:
         score = 0

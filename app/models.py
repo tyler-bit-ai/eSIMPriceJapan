@@ -64,6 +64,8 @@ class ProductDetail(BaseModel):
     site_product_id: Optional[str] = None
     seller: Optional[str] = None
     brand: Optional[str] = None
+    # selectable day/data options on the page: {label, usage_days, data_amount, price_jpy, representative}
+    options: list[dict] = Field(default_factory=list)
     evidence: dict[str, list[str]] = Field(default_factory=dict)
 
 

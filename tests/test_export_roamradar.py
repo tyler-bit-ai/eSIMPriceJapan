@@ -36,3 +36,39 @@ def test_summarize_counts_single_country_only():
     s = ex.summarize(rows)
     assert s["spec"]["kr|3|unlimited_full|-"] == [1200, 1]
     assert s["carrier"]["kr"]["_total"] == 2
+
+
+def test_off_destination_rows_are_dropped_and_counted():
+    from collections import Counter
+    excluded = Counter()
+    assert ex.to_row(raw(title="Japan eSIM 30 Days 10GB | Data Only", country="vn"), {**RUN, "country": "vn"}, excluded) is None
+    assert sum(excluded.values()) == 1 and next(iter(excluded)).endswith(":vn")  # eSIMPriceJapan drops it as non_travel
+
+
+def test_title_fills_unknown_network_and_adds_carriers():
+    r = ex.to_row(raw(title="Asia eSIM 11 Countries Korea Japan 10 Days Unlimited", network_type="unknown",
+                      carrier_support_local={}), RUN)
+    assert (r["network_type"], r["network_source"]) == ("roaming", "title")
+    r = ex.to_row(raw(network_type="local"), RUN)  # the page's verdict wins
+    assert (r["network_type"], r["network_source"]) == ("local", "page")
+    assert ex.to_row(raw(title="Korea eSIM 3 Days KT SKT Unlimited SIM", carrier_support_local={"skt": True}), RUN)["carrier_local"] == ["kt", "skt"]
+
+
+def test_options_expand_to_rows_and_count_once():
+    opts = [
+        {"label": "3日 (+0円)", "usage_days": 3, "data_amount": "unlimited", "price_jpy": 1000, "representative": True},
+        {"label": "5日 (+500円)", "usage_days": 5, "data_amount": "unlimited", "price_jpy": 1500, "representative": False},
+        {"label": "5日 お得 (+400円)", "usage_days": 5, "data_amount": "unlimited", "price_jpy": 1400, "representative": False},
+    ]
+    records = ex.expand_options(raw(options=opts))
+    rows = [ex.to_row(r, RUN) for r in records]
+    assert [(r["days"], r[ex.PRICE_FIELD], r.get("option_extra")) for r in rows] == [(3, 1000, None), (5, 1400, True)]
+    assert ex.summarize(rows)["carrier"]["kr"]["_total"] == 1
+
+
+def test_top_changes():
+    rows = [ex.to_row(raw(search_position=i, asin=f"B{i}", product_url=f"https://x.test/{i}"), RUN) for i in (1, 2)]
+    before = ex.top_products(rows[:1])
+    changes = ex.top_changes(ex.top_products(rows), before)
+    key = next(iter(changes))
+    assert len(changes[key]["entered"]) == 1 and changes[key]["left"] == []
