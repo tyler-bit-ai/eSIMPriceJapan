@@ -10,3 +10,4 @@ data/crawls/
 .pytest_cache/
 node_modules/
 화면캡처/
+build/

@@ -108,6 +108,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X POST "repos/${{ github.repository }}/pages/builds" --jq .status
 
+      # Track B: the same data, plus plan spec fields, straight into RoamRadar (public/data/jp/).
+      # Never blocks track A above; without the ROAMRADAR_PUSH_TOKEN secret it only warns.
+      - name: Push to RoamRadar
+        id: roamradar
+        if: steps.commit.outcome == 'success'
+        continue-on-error: true
+        env:
+          ROAMRADAR_PUSH_TOKEN: ${{ secrets.ROAMRADAR_PUSH_TOKEN }}
+        run: |
+          .venv/bin/python -m tools.export_roamradar --out build/roamradar/jp
+          tools/push_roamradar.sh build/roamradar/jp jp "data(jp): ${{ github.repository }} run ${{ github.run_id }}"
+
       - name: Upload crawl logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -135,6 +147,7 @@ jobs:
             --step "tests=${{ steps.tests.outcome }}" \
             --step "commit=${{ steps.commit.outcome }}" \
             --step "pages=${{ steps.pages.outcome }}" \
+            --step "roamradar=${{ steps.roamradar.outcome }}" \
             --dashboard-url "https://tyler-bit-ai.github.io/eSIMPriceJapan/dashboard/" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
