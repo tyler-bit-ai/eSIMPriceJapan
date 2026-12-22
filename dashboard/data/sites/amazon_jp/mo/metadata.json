@@ -3,8 +3,8 @@
   "country": "mo",
   "query": "",
   "limit": 100,
-  "source": "data/crawls/scheduled_2026-12-14/amazon_jp_mo/results.jsonl",
-  "crawled_at": "2026-12-14T08:13:19.165668Z",
-  "published_at": "2026-12-14T08:13:19.306268Z",
-  "item_count": 88
+  "source": "data/crawls/scheduled_2026-12-21/amazon_jp_mo/results.jsonl",
+  "crawled_at": "2026-12-22T00:16:03.428639Z",
+  "published_at": "2026-12-22T00:16:03.590689Z",
+  "item_count": 85
 }

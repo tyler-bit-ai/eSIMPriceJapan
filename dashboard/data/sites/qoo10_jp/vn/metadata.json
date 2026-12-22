@@ -3,8 +3,8 @@
   "country": "vn",
   "query": "",
   "limit": 100,
-  "source": "data/crawls/scheduled_2026-12-14/qoo10_jp_vn/results.jsonl",
-  "crawled_at": "2026-12-14T08:23:02.700082Z",
-  "published_at": "2026-12-14T08:23:02.814507Z",
-  "item_count": 90
+  "source": "data/crawls/scheduled_2026-12-21/qoo10_jp_vn/results.jsonl",
+  "crawled_at": "2026-12-22T00:25:38.512598Z",
+  "published_at": "2026-12-22T00:25:38.625950Z",
+  "item_count": 96
 }
